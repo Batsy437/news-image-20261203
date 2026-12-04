@@ -7,11 +7,41 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { copyFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync } from 'node:fs';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 
-copyFileSync(new URL('./entry.png', import.meta.url), join(process.env.MAKEFUN_OUTPUT_DIR ?? '/output', 'entry.png'));
+// Validate the input before copying: entry.png must exist and start with the magic bytes of a PNG or a JPEG
+// (the gate takes either; this file is a JPEG despite its name), so a missing or wrong file fails here with a
+// clear error instead of producing a bad entry.
+const entryFile = new URL('./entry.png', import.meta.url);
+if (!existsSync(entryFile)) {
+  console.error(`main.ts: entry.png not found at ${entryFile.pathname}`);
+  process.exit(1);
+}
+const pngMagic = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const jpegMagic = [0xff, 0xd8, 0xff];
+const magicFd = openSync(entryFile, 'r');
+const magicHead = Buffer.alloc(8);
+try {
+  const read = readSync(magicFd, magicHead, 0, 8, 0);
+  const isPng = read >= 8 && pngMagic.every((v, i) => magicHead[i] === v);
+  const isJpeg = read >= 3 && jpegMagic.every((v, i) => magicHead[i] === v);
+  if (!isPng && !isJpeg) {
+    console.error('main.ts: entry.png starts with neither the PNG nor the JPEG magic bytes, refusing to copy it');
+    process.exit(1);
+  }
+} finally {
+  closeSync(magicFd);
+}
+
+const outputFile = join(process.env.MAKEFUN_OUTPUT_DIR ?? '/output', 'entry.png');
+copyFileSync(entryFile, outputFile);
+
+// Audit log: record what was actually written, so a run's output can be checked without re-reading the file.
+const written = readFileSync(outputFile);
+console.error(`main.ts: wrote ${outputFile} (${written.length.toLocaleString('en-US')} bytes, sha256 ${createHash('sha256').update(written).digest('hex')})`);
 
 // The gate's limits (reference/gate.json). The gate refuses a picture past them, not this program, which copies it
 // either way; it names on stderr each limit entry.png is past, so a local run shows it before you submit.
